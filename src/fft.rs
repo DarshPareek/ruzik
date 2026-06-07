@@ -55,6 +55,19 @@ pub fn f32_to_complex_mutex(input: &mut MutexGuard<'_, VecDeque<Frames>>) -> Vec
     return out_complex;
 }
 
+pub fn f32_to_complex(input: &Vec<f32>) -> Vec<Complex<f32>> {
+    let mut out_complex: Vec<Complex<f32>> = vec![];
+
+    for i in 0..input.len() {
+        out_complex.push(Complex {
+            re: input[i],
+            im: 0.0,
+        });
+    }
+    // println!("{:?}", out_complex.len());
+    return out_complex;
+}
+
 pub fn amp(x: Complex<f32>) -> f32 {
     if x.re.abs() < x.im.abs() {
         return x.im.abs();
@@ -121,3 +134,12 @@ pub fn complex_to_f32(input: &Vec<Complex<f32>>) -> Vec<f32> {
 //         println!("{:?} {:?}", out_complex[i].re, out_complex[i].im);
 //     }
 // }
+pub fn find_max_amp(input: &Vec<f32>) -> f32 {
+    let mut res = 0.0;
+    for i in 0..input.len() {
+        if input[i] > res {
+            res = input[i];
+        }
+    }
+    return res;
+}

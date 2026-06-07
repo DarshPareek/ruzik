@@ -13,3 +13,4 @@ num-complex = "0.4.6"
 raylib = {version = "5.5.1", features = ["wayland"]}
 rust-analyzer = "0.0.1"
 plugin = { path = "plugin" }
+rodio = "0.22.2"
