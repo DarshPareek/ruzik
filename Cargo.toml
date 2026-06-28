@@ -1,16 +1,7 @@
-[workspace]
-resolver = "2"
-members = ["plugin"]
-
 [package]
 name = "ruzik"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-hot-lib-reloader = "0.8.2"
-num-complex = "0.4.6"
-raylib = {version = "5.5.1", features = ["wayland"]}
-rust-analyzer = "0.0.1"
-plugin = { path = "plugin" }
-rodio = "0.22.2"
+iced = "0.14.0"
