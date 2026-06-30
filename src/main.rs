@@ -3,14 +3,19 @@ use std::fs::File;
 use std::io;
 use std::ops::Div;
 use std::path::PathBuf;
+use std::thread::Thread;
 use std::time::{Duration, Instant};
 
+use iced::Length::Fill;
 use iced::border::Radius;
+use iced::keyboard::Key;
+use iced::keyboard::key::Named;
+use iced::widget::button::Style;
 use iced::widget::slider::{Handle, HandleShape, Rail};
 use iced::widget::{
     ProgressBar, Slider, Space, button, column, container, progress_bar, row, slider, text,
 };
-use iced::{Background, Border, Color, Element, Task, executor};
+use iced::{Background, Border, Color, Element, Padding, Shadow, Task, Theme, executor, keyboard};
 use iced::{Length, window};
 use iced::{Size, Subscription};
 use rodio::{Decoder, MixerDeviceSink, Source};
@@ -21,6 +26,7 @@ enum Message {
     PickingMusic,
     UpdateProgressBar(Instant),
     Seeking(f32),
+    Keystroke(keyboard::Event),
 }
 
 #[derive(Debug, Clone)]
@@ -50,6 +56,7 @@ struct App {
     audio_handle: MixerDeviceSink,
     music_progress: f32,
     music_total_duration: Duration,
+    music_paused: bool,
 }
 
 impl App {
@@ -68,6 +75,7 @@ impl App {
                 audio_handle: handle,
                 music_progress: 0.0,
                 music_total_duration: Duration::new(0, 0),
+                music_paused: false,
             },
             Task::none(),
         )
@@ -87,19 +95,50 @@ impl App {
                 let seek_position =
                     ((new_value - 0.0) / 100.0) * self.music_total_duration.as_secs_f32();
                 let d = Duration::from_secs_f32(seek_position);
-                let res = self.audio_player.try_seek(d);
-                println!("{}", d.as_secs_f32());
-                match res {
-                    Ok(a) => {
-                        println!("SEEK SUCCESS");
-                    }
-                    Err(_) => {
-                        println!("SEEK Fail");
-                    }
-                }
+                let _ = self.audio_player.try_seek(d);
                 self.music_progress = new_value;
                 Task::none()
             }
+            Message::Keystroke(e) => match e {
+                keyboard::Event::KeyPressed {
+                    key,
+                    modified_key,
+                    physical_key,
+                    location,
+                    modifiers,
+                    text,
+                    repeat,
+                } => {
+                    match key.as_ref() {
+                        Key::Named(Named::ArrowRight) => {
+                            _ = self.audio_player.try_seek(
+                                self.audio_player
+                                    .get_pos()
+                                    .saturating_add(Duration::new(2, 0)),
+                            );
+                        }
+                        Key::Named(Named::ArrowLeft) => {
+                            _ = self.audio_player.try_seek(
+                                self.audio_player
+                                    .get_pos()
+                                    .saturating_sub(Duration::new(2, 0)),
+                            );
+                        }
+                        Key::Named(Named::Space) => {
+                            if self.music_paused {
+                                self.audio_player.play();
+                                self.music_paused = !self.music_paused;
+                            } else {
+                                self.audio_player.pause();
+                                self.music_paused = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                    Task::none()
+                }
+                _ => Task::none(),
+            },
         }
     }
 
@@ -127,18 +166,74 @@ impl App {
     fn view(&self) -> Element<'_, Message> {
         let waiting_text = text("Waiting for file");
         let playing_text = text("Playing your awesome music!!!");
-        let b = row![
-            Space::new().width(7),
-            button("Pick Music").on_press(Message::PickingMusic)
-        ];
-        // let pb = progress_bar(0.0..=100.0, self.music_progress);
+        let b = button(text("Pick Music").center().size(20))
+            .on_press(Message::PickingMusic)
+            .style(|_, _| Style {
+                background: Some(Background::Color(
+                    Theme::CatppuccinMocha
+                        .extended_palette()
+                        .background
+                        .strong
+                        .color,
+                )),
+                text_color: Theme::CatppuccinMocha
+                    .extended_palette()
+                    .success
+                    .strong
+                    .color,
+                border: Border {
+                    color: Theme::CatppuccinMocha.palette().success,
+                    width: 5.0,
+                    radius: Radius {
+                        top_left: 20.0,
+                        top_right: 20.0,
+                        bottom_right: 20.0,
+                        bottom_left: 20.0,
+                    },
+                },
+                shadow: Shadow::default(),
+                snap: true,
+            })
+            .width(180)
+            .height(80);
+        let pb = self.progress_bar();
+        let mut layout = column![];
+        match self.app_state {
+            AppState::Idle => {
+                layout = column![waiting_text.center(), Space::new().height(20), b];
+            }
+            AppState::MusicPlaying => {
+                layout = column![
+                    playing_text.center(),
+                    Space::new().height(20),
+                    b,
+                    Space::new().height(20),
+                ];
+            }
+        }
+        let window = container(layout)
+            .center(Length::Fill)
+            .padding(10)
+            .style(container::rounded_box);
+
+        container(column![window, pb])
+            .padding(Padding {
+                top: 0.0,
+                right: 2.0,
+                bottom: 3.0,
+                left: 2.0,
+            })
+            .into()
+    }
+
+    fn progress_bar(&self) -> Slider<'_, f32, Message> {
         let pb =
             slider(0.0..=100.0, self.music_progress, Message::Seeking).style(|_theme, _status| {
                 iced::widget::slider::Style {
                     rail: Rail {
                         backgrounds: (
-                            Background::Color(Color::from_rgb8(130, 30, 140)),
-                            Background::Color(Color::from_rgb8(20, 20, 30)),
+                            Background::Color(Theme::CatppuccinMocha.palette().primary),
+                            Background::Color(Theme::CatppuccinMocha.palette().background),
                         ),
                         width: 30.0,
                         border: iced::Border::default(),
@@ -148,50 +243,24 @@ impl App {
                             width: 0,
                             border_radius: Radius::default(),
                         },
-                        background: Background::Color(Color {
-                            r: 200.0,
-                            g: 200.0,
-                            b: 50.0,
-                            a: 1.0,
-                        }),
+                        background: Background::Color(Theme::CatppuccinMocha.palette().success),
                         border_width: 0.0,
-                        border_color: Color {
-                            r: 200.0,
-                            g: 200.0,
-                            b: 50.0,
-                            a: 1.0,
-                        },
+                        border_color: Color::default(),
                     },
                 }
             });
-        let mut layout = column![];
-        match self.app_state {
-            AppState::Idle => {
-                layout = column![waiting_text, Space::new().height(20), b];
-            }
-            AppState::MusicPlaying => {
-                layout = column![
-                    playing_text,
-                    Space::new().height(20),
-                    b,
-                    Space::new().height(20),
-                    pb
-                ];
-            }
-        }
-        container(layout)
-            .center(Length::Fill)
-            .padding(10)
-            .style(container::rounded_box)
-            .into()
+        pb
     }
-    pub fn subscription(&self) -> Subscription<Message> {
-        match self.app_state {
-            AppState::MusicPlaying => {
-                iced::time::every(Duration::new(0, 50)).map(Message::UpdateProgressBar)
-            }
-            AppState::Idle => Subscription::none(),
-        }
+    fn subscription_to_update_progress_bar(&self) -> Subscription<Message> {
+        Subscription::batch(vec![
+            match self.app_state {
+                AppState::MusicPlaying => {
+                    iced::time::every(Duration::new(0, 50)).map(Message::UpdateProgressBar)
+                }
+                AppState::Idle => Subscription::none(),
+            },
+            keyboard::listen().map(Message::Keystroke),
+        ])
     }
 
     fn play_music(&mut self) {
@@ -209,7 +278,8 @@ pub fn main() -> iced::Result {
     let window_height = 1080.0;
     iced::application(App::init, App::update, App::view)
         .window_size(iced::Size::new(window_width, window_height))
-        .subscription(App::subscription)
+        .subscription(App::subscription_to_update_progress_bar)
+        .theme(iced::Theme::CatppuccinMocha)
         .run()
 }
 
