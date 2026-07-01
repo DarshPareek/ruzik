@@ -1,12 +1,16 @@
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
+use std::num::NonZero;
 use std::ops::Div;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::thread::Thread;
 use std::time::{Duration, Instant};
-
+mod fft;
+mod music;
 use iced::Length::Fill;
+use iced::alignment::Horizontal::Left;
 use iced::border::Radius;
 use iced::keyboard::Key;
 use iced::keyboard::key::Named;
@@ -15,9 +19,14 @@ use iced::widget::slider::{Handle, HandleShape, Rail};
 use iced::widget::{
     ProgressBar, Slider, Space, button, column, container, progress_bar, row, slider, text,
 };
-use iced::{Background, Border, Color, Element, Padding, Shadow, Task, Theme, executor, keyboard};
+use iced::widget::{canvas, grid};
+use iced::{
+    Background, Border, Color, Element, Padding, Rectangle, Renderer, Shadow, Task, Theme,
+    executor, keyboard, mouse,
+};
 use iced::{Length, window};
 use iced::{Size, Subscription};
+use music::*;
 use rodio::{Decoder, MixerDeviceSink, Source};
 
 #[derive(Debug, Clone)]
@@ -27,6 +36,7 @@ enum Message {
     UpdateProgressBar(Instant),
     Seeking(f32),
     Keystroke(keyboard::Event),
+    ExtarctSamples,
 }
 
 #[derive(Debug, Clone)]
@@ -48,6 +58,50 @@ enum AppState {
     Idle,
 }
 
+struct AudioSnooper<I> {
+    inner: I,
+    shared_samples: Arc<Mutex<Vec<f32>>>,
+}
+impl<I: Source> Iterator for AudioSnooper<I> {
+    type Item = I::Item;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let sample = self.inner.next()?;
+        if let Ok(mut buf) = self.shared_samples.lock() {
+            buf.push(sample);
+            if buf.len() > 4096 {
+                let excess = buf.len() - 4096;
+                buf.drain(0..excess);
+            }
+        }
+        Some(sample)
+    }
+}
+
+impl<I: Source> Source for AudioSnooper<I> {
+    fn channels(&self) -> NonZero<u16> {
+        self.inner.channels()
+    }
+    fn sample_rate(&self) -> NonZero<u32> {
+        self.inner.sample_rate()
+    }
+    fn total_duration(&self) -> Option<std::time::Duration> {
+        self.inner.total_duration()
+    }
+    fn current_span_len(&self) -> Option<usize> {
+        self.inner.current_span_len()
+    }
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        let result = self.inner.try_seek(pos);
+        if result.is_ok() {
+            if let Ok(mut buf) = self.shared_samples.lock() {
+                buf.clear();
+            }
+        }
+        result
+    }
+}
+
 struct App {
     window_size: WindowSize,
     app_state: AppState,
@@ -57,6 +111,8 @@ struct App {
     music_progress: f32,
     music_total_duration: Duration,
     music_paused: bool,
+    shared_samples: Arc<Mutex<Vec<f32>>>,
+    current_samples: Vec<f32>,
 }
 
 impl App {
@@ -76,96 +132,101 @@ impl App {
                 music_progress: 0.0,
                 music_total_duration: Duration::new(0, 0),
                 music_paused: false,
+                shared_samples: Arc::new(Mutex::new(Vec::<f32>::new())),
+                current_samples: Vec::<f32>::new(),
             },
             Task::none(),
         )
     }
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
-            Message::MusicDropped(result) => {
-                self.handle_music_drop(result);
-                Task::none()
-            }
+            Message::MusicDropped(result) => self.handle_drop(result),
             Message::PickingMusic => Task::perform(pick_music(), Message::MusicDropped),
-            Message::UpdateProgressBar(_instant) => {
-                self.update_progress_bar();
-                Task::none()
-            }
-            Message::Seeking(new_value) => {
-                let seek_position =
-                    ((new_value - 0.0) / 100.0) * self.music_total_duration.as_secs_f32();
-                let d = Duration::from_secs_f32(seek_position);
-                let _ = self.audio_player.try_seek(d);
-                self.music_progress = new_value;
-                Task::none()
-            }
-            Message::Keystroke(e) => match e {
-                keyboard::Event::KeyPressed {
-                    key,
-                    modified_key,
-                    physical_key,
-                    location,
-                    modifiers,
-                    text,
-                    repeat,
-                } => {
-                    match key.as_ref() {
-                        Key::Named(Named::ArrowRight) => {
-                            _ = self.audio_player.try_seek(
-                                self.audio_player
-                                    .get_pos()
-                                    .saturating_add(Duration::new(2, 0)),
-                            );
-                        }
-                        Key::Named(Named::ArrowLeft) => {
-                            _ = self.audio_player.try_seek(
-                                self.audio_player
-                                    .get_pos()
-                                    .saturating_sub(Duration::new(2, 0)),
-                            );
-                        }
-                        Key::Named(Named::Space) => {
-                            if self.music_paused {
-                                self.audio_player.play();
-                                self.music_paused = !self.music_paused;
-                            } else {
-                                self.audio_player.pause();
-                                self.music_paused = true;
-                            }
-                        }
-                        _ => {}
-                    }
-                    Task::none()
-                }
-                _ => Task::none(),
-            },
+            Message::UpdateProgressBar(_instant) => self.update_progress_bar(),
+            Message::Seeking(new_value) => self.handle_seek(new_value),
+            Message::Keystroke(e) => self.handle_keyboard(e),
+            Message::ExtarctSamples => Task::none(),
         }
     }
 
-    fn update_progress_bar(&mut self) {
+    fn update_progress_bar(&mut self) -> Task<Message> {
+        let this = &mut *self;
         let time_left =
-            self.music_total_duration.as_secs_f32() - self.audio_player.get_pos().as_secs_f32();
-        let time_passed = self.music_total_duration.as_secs_f32() - time_left;
-        let source_span = time_passed / self.music_total_duration.as_secs_f32();
+            this.music_total_duration.as_secs_f32() - this.audio_player.get_pos().as_secs_f32();
+        let time_passed = this.music_total_duration.as_secs_f32() - time_left;
+        let source_span = time_passed / this.music_total_duration.as_secs_f32();
         let traget_span = source_span * 100.0;
-        self.music_progress = traget_span;
+        this.music_progress = traget_span;
+        self.extract_samples();
+        Task::none()
     }
 
-    fn handle_music_drop(&mut self, result: Result<PathBuf, Error>) {
+    fn handle_drop(&mut self, result: Result<PathBuf, Error>) -> Task<Message> {
+        let this = &mut *self;
         if let Ok(path) = result {
             let ext = path.extension().and_then(OsStr::to_str).unwrap();
             if ext == "mp3" || ext == "wav" || ext == "flac" {
-                self.current_music = Some(path)
+                this.current_music = Some(path)
             } else {
                 println!("What kind of file is this");
             }
         }
-        self.play_music();
-        self.app_state = AppState::MusicPlaying;
+        this.play_music();
+        this.app_state = AppState::MusicPlaying;
+        Task::none()
     }
+
+    fn handle_seek(&mut self, new_value: f32) -> Task<Message> {
+        let seek_position = ((new_value - 0.0) / 100.0) * self.music_total_duration.as_secs_f32();
+        let d = Duration::from_secs_f32(seek_position);
+        let _ = self.audio_player.try_seek(d);
+        self.music_progress = new_value;
+        Task::none()
+    }
+
+    fn handle_keyboard(&mut self, e: keyboard::Event) -> Task<Message> {
+        match e {
+            keyboard::Event::KeyPressed { key, .. } => {
+                match key.as_ref() {
+                    Key::Named(Named::ArrowRight) => {
+                        _ = self.audio_player.try_seek(
+                            self.audio_player
+                                .get_pos()
+                                .saturating_add(Duration::new(2, 0)),
+                        );
+                    }
+                    Key::Named(Named::ArrowLeft) => {
+                        _ = self.audio_player.try_seek(
+                            self.audio_player
+                                .get_pos()
+                                .saturating_sub(Duration::new(2, 0)),
+                        );
+                    }
+                    Key::Named(Named::Space) => {
+                        if self.music_paused {
+                            self.audio_player.play();
+                            self.music_paused = !self.music_paused;
+                        } else {
+                            self.audio_player.pause();
+                            self.music_paused = true;
+                        }
+                    }
+                    _ => {}
+                }
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+
     fn view(&self) -> Element<'_, Message> {
         let waiting_text = text("Waiting for file");
-        let playing_text = text("Playing your awesome music!!!");
+        let mut radius = 0.011;
+        let visualizer = canvas(AudioGrid {
+            samples: self.current_samples.clone(),
+        })
+        .width(Length::Fill)
+        .height(Length::Fill);
         let b = button(text("Pick Music").center().size(20))
             .on_press(Message::PickingMusic)
             .style(|_, _| Style {
@@ -204,7 +265,7 @@ impl App {
             }
             AppState::MusicPlaying => {
                 layout = column![
-                    playing_text.center(),
+                    visualizer,
                     Space::new().height(20),
                     b,
                     Space::new().height(20),
@@ -262,13 +323,31 @@ impl App {
             keyboard::listen().map(Message::Keystroke),
         ])
     }
-
+    fn extract_samples(&mut self) {
+        let current_samples = {
+            let s_lock = self.shared_samples.lock().unwrap();
+            let fft_size = 1024;
+            if s_lock.len() >= fft_size {
+                s_lock[s_lock.len() - fft_size..].to_vec()
+            } else {
+                s_lock.clone()
+            }
+        };
+        if !current_samples.is_empty() {
+            self.current_samples = current_samples;
+        }
+    }
     fn play_music(&mut self) {
         self.audio_player.clear();
         let music_file = File::open(self.current_music.clone().unwrap()).unwrap();
         let source = Decoder::try_from(music_file).unwrap();
+        let samples_clone = Arc::clone(&self.shared_samples);
         self.music_total_duration = source.total_duration().unwrap_or(Duration::new(0, 0));
-        self.audio_player.append(source);
+        let snooper = AudioSnooper {
+            inner: source,
+            shared_samples: samples_clone,
+        };
+        self.audio_player.append(snooper);
         self.audio_player.play();
     }
 }
@@ -289,4 +368,73 @@ async fn pick_music() -> Result<PathBuf, Error> {
         .pick_file()
         .ok_or(Error::DialogClosed)?;
     Ok(handle)
+}
+
+#[derive(Debug, Clone)]
+struct AudioGrid {
+    samples: Vec<f32>,
+}
+
+impl<Message> canvas::Program<Message> for AudioGrid {
+    type State = ();
+
+    fn draw(
+        &self,
+        _state: &(),
+        renderer: &Renderer,
+        _theme: &Theme,
+        bounds: Rectangle,
+        _cursor: mouse::Cursor,
+    ) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+
+        if self.samples.is_empty() {
+            return vec![frame.into_geometry()];
+        }
+
+        let cols = 16;
+        let rows = 8;
+        let total_circles = cols * rows;
+
+        let cell_width = bounds.width / cols as f32;
+        let cell_height = bounds.height / rows as f32;
+
+        let max_radius = (cell_width.min(cell_height) / 2.0) * 0.85; // 85% fills nicely with a gap
+
+        let chunk_size = self.samples.len() / total_circles;
+
+        if chunk_size > 0 {
+            let color = Theme::CatppuccinMocha
+                .extended_palette()
+                .warning
+                .strong
+                .color;
+
+            for i in 0..total_circles {
+                let start = i * chunk_size;
+                let end = start + chunk_size;
+
+                let mut peak_amp = 0.0_f32;
+                for j in start..end {
+                    let amp = self.samples[j].abs();
+                    if amp > peak_amp {
+                        peak_amp = amp;
+                    }
+                }
+
+                let radius = (peak_amp * 2.0).clamp(0.0, 1.0) * max_radius;
+
+                let col = i % cols;
+                let row = i / cols;
+
+                let center_x = (col as f32 * cell_width) + (cell_width / 2.0);
+                let center_y = (row as f32 * cell_height) + (cell_height / 2.0);
+
+                let circle = canvas::Path::circle(iced::Point::new(center_x, center_y), radius);
+                frame.fill(&circle, color);
+            }
+        }
+
+        vec![frame.into_geometry()]
+    }
 }
