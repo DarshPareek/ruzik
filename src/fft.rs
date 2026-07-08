@@ -28,16 +28,16 @@ pub fn fft(input: &Vec<Complex<f32>>) -> Vec<Complex<f32>> {
     fft_inner(&mut buf_a, &mut buf_b, n, 1);
     buf_a
 }
-// pub fn f32_to_complex(input: &Vec<f32>) -> Vec<Complex<f32>> {
-//     let mut out_complex: Vec<Complex<f32>> = vec![];
-//     for i in 0..input.len() {
-//         out_complex.push(Complex {
-//             re: input[i],
-//             im: 0.0,
-//         });
-//     }
-//     return out_complex;
-// }
+pub fn f32_to_complex(input: &Vec<f32>) -> Vec<Complex<f32>> {
+    let mut out_complex: Vec<Complex<f32>> = vec![];
+    for i in 0..input.len() {
+        out_complex.push(Complex {
+            re: input[i],
+            im: 0.0,
+        });
+    }
+    return out_complex;
+}
 
 pub fn f32_to_complex_mutex(input: &mut MutexGuard<'_, VecDeque<Frames>>) -> Vec<Complex<f32>> {
     let mut out_complex: Vec<Complex<f32>> = vec![];

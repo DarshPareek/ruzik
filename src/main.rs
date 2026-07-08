@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 mod fft;
 mod music;
-use iced::Length;
+use iced::Subscription;
 use iced::border::Radius;
 use iced::keyboard::Key;
 use iced::keyboard::key::Named;
@@ -19,9 +19,10 @@ use iced::{
     Background, Border, Color, Element, Padding, Rectangle, Renderer, Shadow, Task, Theme,
     keyboard, mouse,
 };
-use iced::{Size, Subscription};
-use music::*;
+use iced::{Length, Point, Size};
 use rodio::{Decoder, MixerDeviceSink, Source};
+
+use crate::fft::{amp, complex_to_f32, f32_to_complex, fft};
 
 #[derive(Debug, Clone)]
 enum Message {
@@ -215,12 +216,12 @@ impl App {
 
     fn view(&self) -> Element<'_, Message> {
         let waiting_text = text("Waiting for file");
-        let mut radius = 0.011;
         let visualizer = canvas(AudioGrid {
             samples: self.current_samples.clone(),
         })
         .width(Length::Fill)
         .height(Length::Fill);
+
         let b = button(text("Pick Music").center().size(20))
             .on_press(Message::PickingMusic)
             .style(|_, _| Style {
@@ -331,6 +332,7 @@ impl App {
             self.current_samples = current_samples;
         }
     }
+
     fn play_music(&mut self) {
         self.audio_player.clear();
         let music_file = File::open(self.current_music.clone().unwrap()).unwrap();
@@ -386,17 +388,13 @@ impl<Message> canvas::Program<Message> for AudioGrid {
             return vec![frame.into_geometry()];
         }
 
-        let cols = 16;
-        let rows = 8;
-        let total_circles = cols * rows;
-
-        let cell_width = bounds.width / cols as f32;
-        let cell_height = bounds.height / rows as f32;
-
-        let max_radius = (cell_width.min(cell_height) / 2.0) * 0.85; // 85% fills nicely with a gap
-
-        let chunk_size = self.samples.len() / total_circles;
-
+        let comp_vec = f32_to_complex(&self.samples);
+        let fft_vec = fft(&comp_vec);
+        let usable_fft = &fft_vec[0..(fft_vec.len() / 2)];
+        let num_bars = 64;
+        let bar_width = bounds.width / num_bars as f32;
+        let bar_gap = 2.0;
+        let chunk_size = usable_fft.len() / num_bars;
         if chunk_size > 0 {
             let color = Theme::CatppuccinMocha
                 .extended_palette()
@@ -404,28 +402,34 @@ impl<Message> canvas::Program<Message> for AudioGrid {
                 .strong
                 .color;
 
-            for i in 0..total_circles {
+            for i in 0..num_bars {
                 let start = i * chunk_size;
                 let end = start + chunk_size;
-
                 let mut peak_amp = 0.0_f32;
                 for j in start..end {
-                    let amp = self.samples[j].abs();
-                    if amp > peak_amp {
-                        peak_amp = amp;
+                    let magnitude = amp(usable_fft[j]);
+                    if magnitude > peak_amp {
+                        peak_amp = magnitude;
                     }
                 }
 
-                let radius = (peak_amp * 2.0).clamp(0.0, 1.0) * max_radius;
+                // 4. Scale the amplitude!
+                // Using .sqrt() makes lower sounds visibly pop without blowing out the loud parts.
+                // You can tune the `0.1` multiplier based on how loud your specific FFT algorithm outputs.
+                let scaled_amp = (peak_amp.sqrt() * 0.1).clamp(0.0, 1.0);
 
-                let col = i % cols;
-                let row = i / cols;
+                // Calculate height based on the canvas bounds
+                let h = scaled_amp * bounds.height;
 
-                let center_x = (col as f32 * cell_width) + (cell_width / 2.0);
-                let center_y = (row as f32 * cell_height) + (cell_height / 2.0);
+                // Calculate X position
+                let x = i as f32 * bar_width;
 
-                let circle = canvas::Path::circle(iced::Point::new(center_x, center_y), radius);
-                frame.fill(&circle, color);
+                // 5. Calculate Y position so the bars grow from the BOTTOM up
+                let y = bounds.height - h;
+                let w = bar_width - bar_gap;
+
+                let bar = canvas::Path::rectangle(Point::new(x, y), Size::new(w, h));
+                frame.fill(&bar, color);
             }
         }
 
