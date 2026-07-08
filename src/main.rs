@@ -2,29 +2,23 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io;
 use std::num::NonZero;
-use std::ops::Div;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::thread::Thread;
 use std::time::{Duration, Instant};
 mod fft;
 mod music;
-use iced::Length::Fill;
-use iced::alignment::Horizontal::Left;
+use iced::Length;
 use iced::border::Radius;
 use iced::keyboard::Key;
 use iced::keyboard::key::Named;
 use iced::widget::button::Style;
+use iced::widget::canvas;
 use iced::widget::slider::{Handle, HandleShape, Rail};
-use iced::widget::{
-    ProgressBar, Slider, Space, button, column, container, progress_bar, row, slider, text,
-};
-use iced::widget::{canvas, grid};
+use iced::widget::{Slider, Space, button, column, container, slider, text};
 use iced::{
     Background, Border, Color, Element, Padding, Rectangle, Renderer, Shadow, Task, Theme,
-    executor, keyboard, mouse,
+    keyboard, mouse,
 };
-use iced::{Length, window};
 use iced::{Size, Subscription};
 use music::*;
 use rodio::{Decoder, MixerDeviceSink, Source};
