@@ -9,12 +9,14 @@ mod fft;
 mod music;
 use iced::Subscription;
 use iced::border::Radius;
+use iced::gradient::ColorStop;
 use iced::keyboard::Key;
 use iced::keyboard::key::Named;
 use iced::widget::button::Style;
-use iced::widget::canvas;
+use iced::widget::canvas::gradient::Linear;
+use iced::widget::canvas::{Gradient, gradient};
 use iced::widget::slider::{Handle, HandleShape, Rail};
-use iced::widget::{Slider, Space, button, column, container, slider, text};
+use iced::widget::{Slider, Space, button, canvas, column, container, slider, text};
 use iced::{
     Background, Border, Color, Element, Padding, Rectangle, Renderer, Shadow, Task, Theme,
     keyboard, mouse,
@@ -311,7 +313,7 @@ impl App {
         Subscription::batch(vec![
             match self.app_state {
                 AppState::MusicPlaying => {
-                    iced::time::every(Duration::new(0, 50)).map(Message::UpdateProgressBar)
+                    iced::time::every(Duration::new(0, 10)).map(Message::UpdateProgressBar)
                 }
                 AppState::Idle => Subscription::none(),
             },
@@ -391,9 +393,9 @@ impl<Message> canvas::Program<Message> for AudioGrid {
         let comp_vec = f32_to_complex(&self.samples);
         let fft_vec = fft(&comp_vec);
         let usable_fft = &fft_vec[0..(fft_vec.len() / 2)];
-        let num_bars = 64;
+        let num_bars = usable_fft.len();
         let bar_width = bounds.width / num_bars as f32;
-        let bar_gap = 2.0;
+        let bar_gap = 1.0;
         let chunk_size = usable_fft.len() / num_bars;
         if chunk_size > 0 {
             let color = Theme::CatppuccinMocha
@@ -412,24 +414,43 @@ impl<Message> canvas::Program<Message> for AudioGrid {
                         peak_amp = magnitude;
                     }
                 }
-
-                // 4. Scale the amplitude!
-                // Using .sqrt() makes lower sounds visibly pop without blowing out the loud parts.
-                // You can tune the `0.1` multiplier based on how loud your specific FFT algorithm outputs.
                 let scaled_amp = (peak_amp.sqrt() * 0.1).clamp(0.0, 1.0);
-
-                // Calculate height based on the canvas bounds
-                let h = scaled_amp * bounds.height;
-
-                // Calculate X position
+                let h = bounds.height * scaled_amp;
                 let x = i as f32 * bar_width;
-
-                // 5. Calculate Y position so the bars grow from the BOTTOM up
                 let y = bounds.height - h;
-                let w = bar_width - bar_gap;
-
+                let w = 2.0; //bar_width - bar_gap;
                 let bar = canvas::Path::rectangle(Point::new(x, y), Size::new(w, h));
-                frame.fill(&bar, color);
+                let col_stop = ColorStop {
+                    offset: scaled_amp,
+                    color: Theme::CatppuccinMocha.palette().warning,
+                };
+                let gradient = Linear::new(
+                    Point::new(0.0, bounds.height), // Start at the bottom
+                    Point::new(0.0, 0.0),           // End at the top
+                )
+                // Stop offsets must be strictly between 0.0 and 1.0
+                .add_stop(0.0, Theme::CatppuccinMocha.palette().success) // Green at the bottom
+                .add_stop(0.5, Theme::CatppuccinMocha.palette().warning) // Yellow in the middle
+                .add_stop(0.7, Theme::CatppuccinMocha.palette().danger);
+
+                // let g = Gradient::Linear(gradient::Linear {
+                //     start: Point { x: 0.0, y: 0.0 },
+                //     end: Point {
+                //         x: bounds.height,
+                //         y: bounds.width,
+                //     },
+                //     stops: [
+                //         Some(col_stop),
+                //         Some(col_stop),
+                //         Some(col_stop),
+                //         Some(col_stop),
+                //         Some(col_stop),
+                //         Some(col_stop),
+                //         Some(col_stop),
+                //         Some(col_stop),
+                //     ],
+                // });
+                frame.fill(&bar, gradient);
             }
         }
 
