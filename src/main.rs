@@ -1,10 +1,10 @@
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io;
 use std::num::NonZero;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use std::{default, io};
 mod fft;
 mod music;
 use iced::Subscription;
@@ -58,17 +58,22 @@ enum AppState {
 struct AudioSnooper<I> {
     inner: I,
     shared_samples: Arc<Mutex<Vec<f32>>>,
+    local_buffer: Vec<f32>, // Add a local buffer
 }
+
 impl<I: Source> Iterator for AudioSnooper<I> {
     type Item = I::Item;
 
     fn next(&mut self) -> Option<Self::Item> {
         let sample = self.inner.next()?;
-        if let Ok(mut buf) = self.shared_samples.lock() {
-            buf.push(sample);
-            if buf.len() > 4096 {
-                let excess = buf.len() - 4096;
-                buf.drain(0..excess);
+        self.local_buffer.push(sample);
+        if self.local_buffer.len() >= 1024 {
+            if let Ok(mut buf) = self.shared_samples.lock() {
+                buf.extend(self.local_buffer.drain(..));
+                if buf.len() > 4096 {
+                    let excess = buf.len() - 4096;
+                    buf.drain(0..excess);
+                }
             }
         }
         Some(sample)
@@ -331,7 +336,11 @@ impl App {
             }
         };
         if !current_samples.is_empty() {
-            self.current_samples = current_samples;
+            let mut avg_arr: Vec<f32> = vec![];
+            for i in 0..current_samples.len() - 1 {
+                avg_arr.push((current_samples[i] + current_samples[i + 1]) / 2.0);
+            }
+            self.current_samples = avg_arr;
         }
     }
 
@@ -344,6 +353,7 @@ impl App {
         let snooper = AudioSnooper {
             inner: source,
             shared_samples: samples_clone,
+            local_buffer: Vec::default(),
         };
         self.audio_player.append(snooper);
         self.audio_player.play();
@@ -392,10 +402,22 @@ impl<Message> canvas::Program<Message> for AudioGrid {
 
         let comp_vec = f32_to_complex(&self.samples);
         let fft_vec = fft(&comp_vec);
-        let usable_fft = &fft_vec[0..(fft_vec.len() / 2)];
-        let num_bars = usable_fft.len();
+        let usable_fft = &fft_vec[0..(fft_vec.len())];
+        let mut sf = 20.0;
+        let ef = usable_fft.len();
+        let multiplier = 1.06;
+        let mut m = 0;
+        let mut max_amp = 1.0;
+        while sf < ef as f32 {
+            m += 1;
+            if amp(usable_fft[sf.floor() as usize - 1]) > max_amp {
+                max_amp = amp(usable_fft[sf.floor() as usize - 1]);
+            }
+            sf *= multiplier;
+        }
+        let num_bars = m;
         let bar_width = bounds.width / num_bars as f32;
-        let bar_gap = 1.0;
+        let bar_gap = 2.0;
         let chunk_size = usable_fft.len() / num_bars;
         if chunk_size > 0 {
             let color = Theme::CatppuccinMocha
@@ -403,54 +425,33 @@ impl<Message> canvas::Program<Message> for AudioGrid {
                 .warning
                 .strong
                 .color;
-
-            for i in 0..num_bars {
-                let start = i * chunk_size;
-                let end = start + chunk_size;
-                let mut peak_amp = 0.0_f32;
-                for j in start..end {
-                    let magnitude = amp(usable_fft[j]);
-                    if magnitude > peak_amp {
-                        peak_amp = magnitude;
+            sf = 20.0;
+            m = 0;
+            while sf < ef as f32 {
+                let mut q = sf as usize;
+                let mut a = 0.0;
+                while q < (sf * multiplier) as usize {
+                    if q >= usable_fft.len() {
+                        break;
                     }
+                    a += amp(usable_fft[q]);
+                    q += 1;
                 }
-                let scaled_amp = (peak_amp.sqrt() * 0.1).clamp(0.0, 1.0);
+                let i = sf;
+                a /= (sf * multiplier) - i;
+                let scaled_amp = a / max_amp;
                 let h = bounds.height * scaled_amp;
-                let x = i as f32 * bar_width;
+                let x = m as f32 * (bar_width + bar_gap);
                 let y = bounds.height - h;
-                let w = 2.0; //bar_width - bar_gap;
+                let w = bar_width;
                 let bar = canvas::Path::rectangle(Point::new(x, y), Size::new(w, h));
-                let col_stop = ColorStop {
-                    offset: scaled_amp,
-                    color: Theme::CatppuccinMocha.palette().warning,
-                };
-                let gradient = Linear::new(
-                    Point::new(0.0, bounds.height), // Start at the bottom
-                    Point::new(0.0, 0.0),           // End at the top
-                )
-                // Stop offsets must be strictly between 0.0 and 1.0
-                .add_stop(0.0, Theme::CatppuccinMocha.palette().success) // Green at the bottom
-                .add_stop(0.5, Theme::CatppuccinMocha.palette().warning) // Yellow in the middle
-                .add_stop(0.7, Theme::CatppuccinMocha.palette().danger);
-
-                // let g = Gradient::Linear(gradient::Linear {
-                //     start: Point { x: 0.0, y: 0.0 },
-                //     end: Point {
-                //         x: bounds.height,
-                //         y: bounds.width,
-                //     },
-                //     stops: [
-                //         Some(col_stop),
-                //         Some(col_stop),
-                //         Some(col_stop),
-                //         Some(col_stop),
-                //         Some(col_stop),
-                //         Some(col_stop),
-                //         Some(col_stop),
-                //         Some(col_stop),
-                //     ],
-                // });
+                let gradient = Linear::new(Point::new(0.0, bounds.height), Point::new(0.0, 0.0))
+                    .add_stop(0.0, Theme::CatppuccinMocha.palette().success) // Green at the bottom
+                    .add_stop(0.3, Theme::CatppuccinMocha.palette().warning) // Yellow in the middle
+                    .add_stop(0.7, Theme::CatppuccinMocha.palette().danger);
                 frame.fill(&bar, gradient);
+                m += 1;
+                sf *= multiplier;
             }
         }
 
