@@ -232,13 +232,7 @@ impl App {
         let b = button(text("Pick Music").center().size(20))
             .on_press(Message::PickingMusic)
             .style(|_, _| Style {
-                background: Some(Background::Color(
-                    Theme::CatppuccinMocha
-                        .extended_palette()
-                        .background
-                        .strong
-                        .color,
-                )),
+                background: Some(Background::Color(Color::from_rgb(0.1, 0.1, 0.1))),
                 text_color: Theme::CatppuccinMocha
                     .extended_palette()
                     .success
@@ -318,7 +312,7 @@ impl App {
         Subscription::batch(vec![
             match self.app_state {
                 AppState::MusicPlaying => {
-                    iced::time::every(Duration::new(0, 10)).map(Message::UpdateProgressBar)
+                    iced::time::every(Duration::new(0, 1)).map(Message::UpdateProgressBar)
                 }
                 AppState::Idle => Subscription::none(),
             },
@@ -446,9 +440,9 @@ impl<Message> canvas::Program<Message> for AudioGrid {
                 let w = bar_width;
                 let bar = canvas::Path::rectangle(Point::new(x, y), Size::new(w, h));
                 let gradient = Linear::new(Point::new(0.0, bounds.height), Point::new(0.0, 0.0))
-                    .add_stop(0.0, Theme::CatppuccinMocha.palette().success) // Green at the bottom
-                    .add_stop(0.3, Theme::CatppuccinMocha.palette().warning) // Yellow in the middle
-                    .add_stop(0.7, Theme::CatppuccinMocha.palette().danger);
+                    .add_stop(0.0, Color::from_rgb(1.0, 0.0, 0.0)) // Green at the bottom
+                    .add_stop(0.3, Color::from_rgb(0.5, 0.5, 0.5)) // Yellow in the middle
+                    .add_stop(0.7, Color::from_rgb(0.0, 1.0, 1.0));
                 frame.fill(&bar, gradient);
                 m += 1;
                 sf *= multiplier;
