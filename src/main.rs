@@ -115,6 +115,7 @@ struct App {
     music_paused: bool,
     shared_samples: Arc<Mutex<Vec<f32>>>,
     current_samples: Vec<f32>,
+    theme: Theme,
 }
 
 impl App {
@@ -136,9 +137,23 @@ impl App {
                 music_paused: false,
                 shared_samples: Arc::new(Mutex::new(Vec::<f32>::new())),
                 current_samples: Vec::<f32>::new(),
+                theme: Theme::custom(
+                    "App Theme",
+                    iced::theme::Palette {
+                        background: Color::from_linear_rgba(0.0, 0.0, 0.0, 1.0),
+                        text: Color::from_linear_rgba(1.0, 1.0, 1.0, 1.0),
+                        primary: Color::from_linear_rgba(0.0, 0.0, 1.0, 1.0),
+                        success: Color::from_linear_rgba(0.0, 1.0, 0.0, 1.0),
+                        warning: Color::from_linear_rgba(1.0, 0.5, 0.0, 1.0),
+                        danger: Color::from_linear_rgba(1.0, 0.0, 0.0, 1.0),
+                    },
+                ),
             },
             Task::none(),
         )
+    }
+    fn set_theme(&self) -> Theme {
+        self.theme.clone()
     }
     fn update(&mut self, message: Message) -> Task<Message> {
         match message {
@@ -222,7 +237,7 @@ impl App {
     }
 
     fn view(&self) -> Element<'_, Message> {
-        let waiting_text = text("Waiting for file");
+        let waiting_text = text("Waiting for file").color(self.theme.palette().text);
         let visualizer = canvas(AudioGrid {
             samples: self.current_samples.clone(),
         })
@@ -232,14 +247,10 @@ impl App {
         let b = button(text("Pick Music").center().size(20))
             .on_press(Message::PickingMusic)
             .style(|_, _| Style {
-                background: Some(Background::Color(Color::from_rgb(0.1, 0.1, 0.1))),
-                text_color: Theme::CatppuccinMocha
-                    .extended_palette()
-                    .success
-                    .strong
-                    .color,
+                background: Some(Background::Color(self.theme.palette().background)),
+                text_color: self.theme.palette().text,
                 border: Border {
-                    color: Theme::CatppuccinMocha.palette().success,
+                    color: self.theme.palette().primary,
                     width: 5.0,
                     radius: Radius {
                         top_left: 20.0,
@@ -271,48 +282,74 @@ impl App {
         let window = container(layout)
             .center(Length::Fill)
             .padding(10)
-            .style(container::rounded_box);
+            .style(|_| iced::widget::container::Style {
+                text_color: Some(self.theme.palette().text),
+                background: Some(Background::Color(self.theme.palette().background)),
+                border: Border::default(),
+                shadow: Shadow::default(),
+                snap: true,
+            });
 
-        container(column![window, pb])
+        container(column![window, pb].spacing(10))
+            .width(Length::Fill)
+            .height(Length::Fill) // <-- THIS KEEPS IT ON SCREEN
             .padding(Padding {
                 top: 0.0,
-                right: 2.0,
-                bottom: 3.0,
-                left: 2.0,
+                right: 5.0,
+                bottom: 10.0, // Give it breathing room at the bottom
+                left: 5.0,
             })
             .into()
     }
 
-    fn progress_bar(&self) -> Slider<'_, f32, Message> {
-        let pb =
-            slider(0.0..=100.0, self.music_progress, Message::Seeking).style(|_theme, _status| {
-                iced::widget::slider::Style {
-                    rail: Rail {
-                        backgrounds: (
-                            Background::Color(Theme::CatppuccinMocha.palette().primary),
-                            Background::Color(Theme::CatppuccinMocha.palette().background),
-                        ),
-                        width: 30.0,
-                        border: iced::Border::default(),
+    fn progress_bar(&self) -> Element<'_, Message> {
+        let pb = slider(0.0..=100.0, self.music_progress, Message::Seeking)
+            .width(Length::Fill)
+            .style(|_theme, _status| iced::widget::slider::Style {
+                rail: Rail {
+                    backgrounds: (
+                        Background::Color(self.theme.palette().primary),
+                        Background::Color(self.theme.palette().background),
+                    ),
+                    width: 20.0,
+                    border: Border::default(),
+                },
+                handle: Handle {
+                    shape: HandleShape::Rectangle {
+                        width: 0,
+                        border_radius: Radius::default(),
                     },
-                    handle: Handle {
-                        shape: HandleShape::Rectangle {
-                            width: 0,
-                            border_radius: Radius::default(),
-                        },
-                        background: Background::Color(Theme::CatppuccinMocha.palette().success),
-                        border_width: 0.0,
-                        border_color: Color::default(),
-                    },
-                }
+                    background: Background::Color(Color::TRANSPARENT),
+                    border_width: 0.0,
+                    border_color: Color::TRANSPARENT,
+                },
             });
-        pb
+
+        container(pb)
+            .width(Length::Fill)
+            .height(25)
+            .padding(Padding {
+                top: 4.0,
+                right: 3.0,
+                bottom: 2.0,
+                left: 2.0,
+            })
+            .style(|_theme| iced::widget::container::Style {
+                border: Border {
+                    color: self.theme.palette().warning,
+                    width: 2.0,
+                    radius: Radius::default(),
+                },
+                background: Some(Background::Color(Color::TRANSPARENT)),
+                ..Default::default()
+            })
+            .into()
     }
     fn subscription_to_update_progress_bar(&self) -> Subscription<Message> {
         Subscription::batch(vec![
             match self.app_state {
                 AppState::MusicPlaying => {
-                    iced::time::every(Duration::new(0, 1)).map(Message::UpdateProgressBar)
+                    iced::time::every(Duration::from_millis(16)).map(Message::UpdateProgressBar)
                 }
                 AppState::Idle => Subscription::none(),
             },
@@ -360,7 +397,7 @@ pub fn main() -> iced::Result {
     iced::application(App::init, App::update, App::view)
         .window_size(iced::Size::new(window_width, window_height))
         .subscription(App::subscription_to_update_progress_bar)
-        .theme(iced::Theme::CatppuccinMocha)
+        .theme(App::set_theme)
         .run()
 }
 
@@ -398,7 +435,7 @@ impl<Message> canvas::Program<Message> for AudioGrid {
         let fft_vec = fft(&comp_vec);
         let usable_fft = &fft_vec[0..(fft_vec.len())];
         let mut sf = 20.0;
-        let ef = usable_fft.len();
+        let ef = usable_fft.len() / 2 as usize;
         let multiplier = 1.06;
         let mut m = 0;
         let mut max_amp = 1.0;
@@ -414,25 +451,21 @@ impl<Message> canvas::Program<Message> for AudioGrid {
         let bar_gap = 2.0;
         let chunk_size = usable_fft.len() / num_bars;
         if chunk_size > 0 {
-            let color = Theme::CatppuccinMocha
-                .extended_palette()
-                .warning
-                .strong
-                .color;
-            sf = 20.0;
+            sf = 1.0;
             m = 0;
             while sf < ef as f32 {
-                let mut q = sf as usize;
+                let mut q = sf.ceil() as usize;
                 let mut a = 0.0;
-                while q < (sf * multiplier) as usize {
+                while q < (sf * multiplier).ceil() as usize {
                     if q >= usable_fft.len() {
                         break;
                     }
-                    a += amp(usable_fft[q]);
+                    let b = amp(usable_fft[q]);
+                    if b > a {
+                        a = b;
+                    }
                     q += 1;
                 }
-                let i = sf;
-                a /= (sf * multiplier) - i;
                 let scaled_amp = a / max_amp;
                 let h = bounds.height * scaled_amp;
                 let x = m as f32 * (bar_width + bar_gap);
@@ -445,7 +478,7 @@ impl<Message> canvas::Program<Message> for AudioGrid {
                     .add_stop(0.7, Color::from_rgb(0.0, 1.0, 1.0));
                 frame.fill(&bar, gradient);
                 m += 1;
-                sf *= multiplier;
+                sf = (sf * multiplier).ceil();
             }
         }
 
