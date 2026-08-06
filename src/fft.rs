@@ -56,10 +56,7 @@ pub fn f32_to_complex_mutex(input: &mut MutexGuard<'_, VecDeque<Frames>>) -> Vec
 }
 
 pub fn amp(x: Complex<f32>) -> f32 {
-    if x.re.abs() < x.im.abs() {
-        return x.im.abs();
-    }
-    return x.re.abs();
+    return (x.norm_sqr() as f32).ln();
 }
 
 pub fn complex_to_f32(input: &Vec<Complex<f32>>) -> Vec<f32> {
@@ -68,6 +65,15 @@ pub fn complex_to_f32(input: &Vec<Complex<f32>>) -> Vec<f32> {
         res.push(amp(input[i]));
     }
     return res;
+}
+
+pub fn apply_hann(samples: &mut Vec<f32>) {
+    let n = samples.len();
+    for i in 0..n {
+        let t = (i as f32 / n as f32);
+        let hann = 0.5 - 0.5 * (2.0 * PI * t).cos();
+        samples[i] *= hann;
+    }
 }
 
 // fn main() {

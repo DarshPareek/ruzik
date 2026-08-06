@@ -24,7 +24,7 @@ use iced::{
 use iced::{Length, Point, Size};
 use rodio::{Decoder, MixerDeviceSink, Source};
 
-use crate::fft::{amp, complex_to_f32, f32_to_complex, fft};
+use crate::fft::{amp, apply_hann, complex_to_f32, f32_to_complex, fft};
 
 #[derive(Debug, Clone)]
 enum Message {
@@ -359,7 +359,7 @@ impl App {
     fn extract_samples(&mut self) {
         let current_samples = {
             let s_lock = self.shared_samples.lock().unwrap();
-            let fft_size = 1024;
+            let fft_size = 8192;
             if s_lock.len() >= fft_size {
                 s_lock[s_lock.len() - fft_size..].to_vec()
             } else {
@@ -430,25 +430,26 @@ impl<Message> canvas::Program<Message> for AudioGrid {
         if self.samples.is_empty() {
             return vec![frame.into_geometry()];
         }
-
-        let comp_vec = f32_to_complex(&self.samples);
+        let mut samples = self.samples.clone();
+        apply_hann(&mut samples);
+        let comp_vec = f32_to_complex(&samples);
         let fft_vec = fft(&comp_vec);
-        let usable_fft = &fft_vec[0..(fft_vec.len())];
-        let mut sf = 20.0;
-        let ef = usable_fft.len() / 2 as usize;
+        let usable_fft = fft_vec.clone();
+        let mut sf = 1.0;
+        let ef = usable_fft.len() / 2;
         let multiplier = 1.06;
         let mut m = 0;
         let mut max_amp = 1.0;
         while sf < ef as f32 {
             m += 1;
-            if amp(usable_fft[sf.floor() as usize - 1]) > max_amp {
-                max_amp = amp(usable_fft[sf.floor() as usize - 1]);
+            if amp(usable_fft[sf.ceil() as usize - 1]) > max_amp {
+                max_amp = amp(usable_fft[sf.ceil() as usize - 1]);
             }
-            sf *= multiplier;
+            sf = (sf * multiplier).ceil();
         }
         let num_bars = m;
-        let bar_width = bounds.width / num_bars as f32;
-        let bar_gap = 2.0;
+        let bar_gap: f32 = 1.0;
+        let bar_width = bounds.width / (num_bars as f32);
         let chunk_size = usable_fft.len() / num_bars;
         if chunk_size > 0 {
             sf = 1.0;
@@ -466,8 +467,9 @@ impl<Message> canvas::Program<Message> for AudioGrid {
                     }
                     q += 1;
                 }
-                let scaled_amp = a / max_amp;
-                let h = bounds.height * scaled_amp;
+                let scaled_amp = (a / max_amp);
+                // println!("{scaled_amp}");
+                let h = bounds.height / 2.0 * scaled_amp;
                 let x = m as f32 * (bar_width + bar_gap);
                 let y = bounds.height - h;
                 let w = bar_width;
